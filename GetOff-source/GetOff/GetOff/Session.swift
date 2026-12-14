@@ -4,7 +4,7 @@ import UIKit
 
 enum Keys {
     static let enabled = "enabled", headline = "headline", message = "message"
-    static let delay = "delay", interval = "interval"
+    static let delay = "delay", interval = "seconds"
     static let title = "GET OFF REELS!"
     static let body = "Take a breath. Is this how you want to spend your time?"
 }
@@ -36,6 +36,19 @@ actor Session {
             center.removeDeliveredNotifications(withIdentifiers: requests)
         }
         current = nil
+        UserDefaults.standard.removeObject(forKey: "firstDue")
+        UserDefaults.standard.removeObject(forKey: "lastDue")
+    }
+
+    private var needsPhoto: Bool {
+        let now = Date().timeIntervalSince1970
+        let prefs = UserDefaults.standard
+        return current != nil && now >= prefs.double(forKey: "firstDue")
+            && now <= prefs.double(forKey: "lastDue")
+    }
+
+    func leave() {
+        if !needsPhoto { stop() }
     }
 
     private func content(session: String? = nil) -> UNMutableNotificationContent {
@@ -61,6 +74,7 @@ actor Session {
     }
 
     func start() async throws {
+        if needsPhoto { return }
         stop()
         let token = generation
         let prefs = UserDefaults.standard
@@ -73,13 +87,16 @@ actor Session {
         let key = token.uuidString
         current = key
         let delay = max(1, prefs.object(forKey: Keys.delay) as? Int ?? 5)
-        let interval = max(1, prefs.integer(forKey: Keys.interval))
+        let interval = max(5, prefs.object(forKey: Keys.interval) as? Int ?? 10)
         let notice = content(session: key)
         let origin = Date()
+        let first = origin.timeIntervalSince1970 + Double(delay * 60)
+        prefs.set(first, forKey: "firstDue")
+        prefs.set(first + Double(59 * interval), forKey: "lastDue")
         do {
             for (index, id) in ids(key).enumerated() {
                 try Task.checkCancellation()
-                let due = origin.addingTimeInterval(Double(delay + index * interval) * 60)
+                let due = origin.addingTimeInterval(Double(delay * 60 + index * interval))
                 let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, due.timeIntervalSinceNow), repeats: false)
                 try await center.add(UNNotificationRequest(identifier: id, content: notice, trigger: trigger))
                 // An end action can run while iOS accepts this individual request.
@@ -108,7 +125,7 @@ struct EndSession: AppIntent {
     static var title: LocalizedStringResource = "Stop Get Off Reminders"
     static var openAppWhenRun: Bool = false
     func perform() async throws -> some IntentResult {
-        await Session.shared.stop()
+        await Session.shared.leave()
         return .result()
     }
 }
@@ -125,10 +142,4 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         [.banner, .list, .sound]
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                didReceive response: UNNotificationResponse) async {
-        if let key = response.notification.request.content.userInfo["session"] as? String {
-            await Session.shared.stop(matching: key)
-        }
-    }
 }
