@@ -23,7 +23,8 @@ struct Dashboard: View {
     @AppStorage(Keys.headline) var headline = Keys.title
     @AppStorage(Keys.message) var message = Keys.body
     @AppStorage(Keys.delay) var delay = 5
-    @AppStorage(Keys.interval) var interval = 10
+    @AppStorage(Keys.interval) var interval = 5
+    @AppStorage(Keys.grass) var grass = false
     @AppStorage("firstDue") var first = 0.0
     @AppStorage("lastDue") var last = 0.0
     @AppStorage("session") var session = ""
@@ -71,6 +72,22 @@ struct Dashboard: View {
                 if blocked {
                     Link("Allow notifications in Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
                 }
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("Mode", selection: $grass) {
+                        Text("Just reminders").tag(false)
+                        Text("Grass photo").tag(true)
+                    }.pickerStyle(.segmented)
+                    if grass {
+                        GrassCheck(key: session).id(session)
+                    } else {
+                        Text("Tap a notification to stop. With the close automation, leaving the selected app also stops reminders.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }.card()
+                .onChange(of: grass) { _, _ in
+                    let previous = session
+                    if !previous.isEmpty { Task { await Session.shared.stop(matching: previous) } }
+                }
                 if enabled {
                     TimelineView(.periodic(from: .now, by: 1)) { tick in
                         VStack(alignment: .leading, spacing: 12) {
@@ -80,11 +97,13 @@ struct Dashboard: View {
                                     Text(Date(timeIntervalSince1970: first), style: .timer)
                                         .font(.title.bold()).monospacedDigit()
                                 }
-                                GrassCheck(key: session).id(session)
+                                if tick.date.timeIntervalSince1970 >= first {
+                                    Label("Reminders active", systemImage: "bell.badge.fill")
+                                }
+                                if !grass || tick.date.timeIntervalSince1970 < first {
+                                    Button("Stop session") { Task { await Session.shared.stop() } }
+                                }
                             } else {
-                                Label("Touch grass", systemImage: "leaf.fill").font(.title2.bold())
-                                Text("After the first alert, leaving the app or tapping a banner keeps the challenge running. Pick a photo of your hand touching grass to finish.")
-                                    .font(.subheadline)
                                 Button {
                                     starting = true
                                     Task {
@@ -104,11 +123,9 @@ struct Dashboard: View {
                 VStack(spacing: 16) {
                     timing("Start after", $delay)
                     Divider()
-                    Picker("Repeat every", selection: $interval) {
-                        ForEach([5, 10, 15, 20, 30, 45, 60, 120, 300, 600, 900, 1800, 3600, 7200], id: \.self) { n in
-                            Text(n < 60 ? "\(n) sec" : "\(n / 60) min").tag(n)
-                        }
-                    }
+                    timing("Repeat every", $interval)
+                    Text("3 seconds to 10 minutes each. Switching modes ends the current session.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }.card()
                 caption("Your reminder")
                 VStack(alignment: .leading, spacing: 12) {
@@ -153,14 +170,28 @@ struct Dashboard: View {
         Text(name.uppercased()).font(.caption.bold()).tracking(1.8).foregroundStyle(.secondary).padding(.leading, 5)
     }
 
-    func timing(_ label: String, _ minutes: Binding<Int>) -> some View {
-        Stepper(value: minutes, in: 1...120) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(label).font(.subheadline).foregroundStyle(.secondary)
-                Text("\(minutes.wrappedValue) min").font(.system(.title2, design: .rounded, weight: .bold))
-                    .monospacedDigit().contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : .snappy, value: minutes.wrappedValue)
-            }
+    func timing(_ label: String, _ value: Binding<Int>) -> some View {
+        let total = Keys.duration(value.wrappedValue)
+        let minutes = Binding<Int>(get: { total / 60 }, set: { m in
+            value.wrappedValue = Keys.duration(60 * m + total % 60)
+        })
+        let seconds = Binding<Int>(get: { total % 60 }, set: { s in
+            value.wrappedValue = Keys.duration(60 * (total / 60) + s)
+        })
+        let lower = total < 60 ? 3 : 0
+        let upper = total == 600 ? 0 : 59
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(label).font(.subheadline.bold())
+            HStack {
+                Picker("Minutes", selection: minutes) {
+                    ForEach(0...10, id: \.self) { m in Text("\(m) min").tag(m) }
+                }.accessibilityLabel("\(label) minutes")
+                Divider().frame(height: 24)
+                Picker("Seconds", selection: seconds) {
+                    ForEach(lower...upper, id: \.self) { s in Text("\(s) sec").tag(s) }
+                }.accessibilityLabel("\(label) seconds")
+            }.pickerStyle(.menu).frame(maxWidth: .infinity)
+                .padding(6).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
         }
     }
 }
@@ -181,7 +212,8 @@ struct GrassCheck: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Touch grass", systemImage: "leaf.fill").font(.title2.bold())
-            Text("Take a photo with Camera, then choose it here. Show your hand on the grass in good light. No face needed.")
+            Text(key.isEmpty ? "Try a photo now, or start a session below after enabling reminders." : "Show your hand on grass to finish. Tapping an alert alone won’t stop it.")
+                .font(.subheadline)
             PhotosPicker(selection: $item, matching: .images, preferredItemEncoding: .current) {
                 Label(busy ? "Checking…" : "Choose grass photo", systemImage: "photo")
                     .frame(maxWidth: .infinity)
@@ -206,7 +238,8 @@ struct GrassCheck: View {
                     }.value
                     if let result { feedback = result }
                     else {
-                        await Session.shared.stop(matching: key)
+                        if key.isEmpty { feedback = "Photo accepted. This was a test." }
+                        else { await Session.shared.stop(matching: key) }
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                     }
                 } catch { feedback = "Couldn’t read this photo. Try another saved on your phone." }
@@ -254,7 +287,7 @@ struct Guide: View {
                         Text("Use + in LiveContainer to import GetOff.ipa. Open Get Off’s app settings. If available, enable Fix Local Notifications and Fix File Picker.")
                     }
                     Section("2   •   Test first") {
-                        Text("Run Get Off, enable reminders and send a test. Try a one-minute manual session and switch apps. Check both alert delivery and the photo picker. If tapping opens only LiveContainer, reopen Get Off inside it.")
+                        Text("Run Get Off, enable reminders and send a test. Try a five-second manual session and switch apps. Check both alert delivery and the photo picker. If tapping opens only LiveContainer, reopen Get Off inside it.")
                     }
                     Section("3   •   Start a session") {
                         Text("Tap Start manually before switching to your chosen app. This timer cannot tell when you leave. If both Get Off actions appear in Shortcuts, try the SideStore steps. Otherwise install directly with SideStore for automation.")
@@ -268,12 +301,17 @@ struct Guide: View {
                         copyAction("Start Get Off Reminders")
                     }
                     Section("3   •   Cancel early exits") {
-                        Text("Repeat with the same apps and only Is Closed. Use Run Immediately and add the action below. Leaving before the first reminder cancels the timer. After that, the photo challenge stays active.")
+                        Text("Repeat with the same apps and only Is Closed. Use Run Immediately and add the action below. Leaving before the first reminder cancels the timer. After that, Grass photo stays active and Just reminders stops on exit.")
                         copyAction("Stop Get Off Reminders")
                     }
                 }
+                Section("Share a shortcut") {
+                    Text("With Get Off installed directly, open Shortcuts → + → Add Action. Search for Start Get Off Reminders, add it and save as Start Get Off. Open its Share menu → Copy iCloud Link. Send that link. Repeat for Stop Get Off Reminders.")
+                    Text("Friends need Get Off installed. They tap Add Shortcut, then pick their own apps in Automation. They can use Run Shortcut with the saved shortcut for each trigger.")
+                    Link("Open Shortcuts", destination: URL(string: "shortcuts://")!)
+                }
                 Section("Finish") {
-                    Text("Take a picture in Camera. Return to Get Off → Choose grass photo. If the check passes, the timer disappears. You can always switch reminders off. A session ends after at most 60 alerts.")
+                    Text("Just reminders stops when you tap an alert. In Grass photo, take a picture in Camera, then tap Choose grass photo. You can always turn reminders off. Up to 60 alerts per session.")
                 }
             }.navigationTitle("Setup")
             .toolbar { Button("Done") { dismiss() } }
