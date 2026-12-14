@@ -1,0 +1,29 @@
+name: Get Off IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -quiet -project GetOff-source/GetOff/GetOff.xcodeproj -target GetOff -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/product" build
+          mkdir Payload
+          ditto "$RUNNER_TEMP/product/GetOff.app" Payload/GetOff.app
+          test -x Payload/GetOff.app/GetOff
+          plutil -lint Payload/GetOff.app/Info.plist
+          test -d Payload/GetOff.app/Metadata.appintents
+          zip -qry GetOff.ipa Payload
+          unzip -tq GetOff.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GetOff-unsigned
+          path: GetOff.ipa
+          if-no-files-found: error
